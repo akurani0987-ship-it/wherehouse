@@ -1,0 +1,1491 @@
+﻿ARSIP KODE WMS GUDANG
+
+========== bootstrap\app.php ==========
+<?php
+
+use Illuminate\Foundation\Application;
+use Illuminate\Foundation\Configuration\Exceptions;
+use Illuminate\Foundation\Configuration\Middleware;
+use App\Http\Middleware\RoleMiddleware;
+
+return Application::configure(basePath: dirname(__DIR__))
+    ->withRouting(
+        web: __DIR__.'/../routes/web.php',
+        commands: __DIR__.'/../routes/console.php',
+        health: '/up',
+    )
+    ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->alias([
+            'role' => RoleMiddleware::class,
+        ]);
+    })
+    ->withExceptions(function (Exceptions $exceptions): void {
+        //
+    })->create();
+
+
+========== routes\web.php ==========
+<?php
+
+use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\AuthController;
+use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\InventoryController;
+use App\Http\Controllers\WarehouseController;
+use App\Http\Controllers\ProductController;
+use App\Http\Controllers\SupplierController;
+use App\Http\Controllers\PurchaseOrderController;
+use App\Http\Controllers\GoodsReceiptController;
+use App\Http\Controllers\StockTransferController;
+use App\Http\Controllers\StocktakeController;
+use App\Http\Controllers\ReportController;
+use App\Http\Controllers\UserController;
+use App\Http\Controllers\WarehouseAssignmentController;
+
+Route::get('/', fn () => redirect()->route('login'));
+
+Route::middleware('guest')->group(function () {
+    Route::get('/login', [AuthController::class, 'showLogin'])->name('login');
+    Route::post('/login', [AuthController::class, 'login'])->name('login.process');
+});
+
+Route::middleware('auth')->group(function () {
+    Route::post('/logout', [AuthController::class, 'logout'])->name('logout');
+
+    Route::get('/dashboard', [DashboardController::class, 'index'])
+        ->middleware('role:admin')->name('dashboard');
+
+    Route::get('/supervisor/dashboard', fn () => view('supervisor.dashboard'))
+        ->middleware('role:supervisor')->name('supervisor.dashboard');
+
+    Route::get('/petugas/dashboard', fn () => view('petugas.dashboard'))
+        ->middleware('role:petugas')->name('petugas.dashboard');
+
+    Route::get('/persediaan', [InventoryController::class, 'index'])
+        ->middleware('role:admin,supervisor,petugas')->name('inventory.index');
+
+    Route::get('/penerimaan', [GoodsReceiptController::class, 'index'])
+        ->middleware('role:admin,supervisor,petugas')->name('receipts.index');
+    Route::get('/penerimaan/create', [GoodsReceiptController::class, 'create'])
+        ->middleware('role:admin,petugas')->name('receipts.create');
+    Route::post('/penerimaan', [GoodsReceiptController::class, 'store'])
+        ->middleware('role:admin,petugas')->name('receipts.store');
+    Route::get('/penerimaan/{id}', [GoodsReceiptController::class, 'show'])
+        ->middleware('role:admin,supervisor,petugas')->name('receipts.show');
+
+    Route::get('/transfer', [StockTransferController::class, 'index'])
+        ->middleware('role:admin,supervisor,petugas')->name('transfers.index');
+    Route::get('/transfer/create', [StockTransferController::class, 'create'])
+        ->middleware('role:admin,petugas')->name('transfers.create');
+    Route::post('/transfer', [StockTransferController::class, 'store'])
+        ->middleware('role:admin,petugas')->name('transfers.store');
+    Route::get('/transfer/{id}', [StockTransferController::class, 'show'])
+        ->middleware('role:admin,supervisor,petugas')->name('transfers.show');
+
+    Route::get('/stock-opname', [StocktakeController::class, 'index'])
+        ->middleware('role:admin,supervisor,petugas')->name('stocktakes.index');
+    Route::get('/stock-opname/create', [StocktakeController::class, 'create'])
+        ->middleware('role:admin,petugas')->name('stocktakes.create');
+    Route::get('/stock-opname/data', [StocktakeController::class, 'data'])
+        ->middleware('role:admin,petugas')->name('stocktakes.data');
+    Route::post('/stock-opname', [StocktakeController::class, 'store'])
+        ->middleware('role:admin,petugas')->name('stocktakes.store');
+    Route::get('/stock-opname/{id}', [StocktakeController::class, 'show'])
+        ->middleware('role:admin,supervisor,petugas')->name('stocktakes.show');
+
+    Route::middleware('role:admin,supervisor')->group(function () {
+        Route::get('/purchase-orders', [PurchaseOrderController::class, 'index'])->name('purchase-orders.index');
+        Route::get('/purchase-orders/create', [PurchaseOrderController::class, 'create'])
+            ->middleware('role:admin')->name('purchase-orders.create');
+        Route::post('/purchase-orders', [PurchaseOrderController::class, 'store'])
+            ->middleware('role:admin')->name('purchase-orders.store');
+        Route::get('/purchase-orders/{id}', [PurchaseOrderController::class, 'show'])->name('purchase-orders.show');
+
+        Route::get('/laporan', [ReportController::class, 'index'])->name('reports.index');
+
+        Route::get('/gudang-lihat', [WarehouseController::class, 'index'])->name('warehouses.view');
+        Route::get('/produk-lihat', [ProductController::class, 'index'])->name('products.view');
+        Route::get('/supplier-lihat', [SupplierController::class, 'index'])->name('suppliers.view');
+    });
+
+    Route::middleware('role:admin')->group(function () {
+        Route::resource('gudang', WarehouseController::class)
+            ->except(['show'])->parameters(['gudang' => 'id'])->names('warehouses');
+
+        Route::resource('produk', ProductController::class)
+            ->except(['show'])->parameters(['produk' => 'id'])->names('products');
+
+        Route::resource('supplier', SupplierController::class)
+            ->except(['show'])->parameters(['supplier' => 'id'])->names('suppliers');
+
+        Route::resource('pengguna', UserController::class)
+            ->except(['show'])->parameters(['pengguna' => 'id'])->names('users');
+
+        Route::get('/penugasan-gudang', [WarehouseAssignmentController::class, 'index'])
+            ->name('assignments.index');
+        Route::put('/penugasan-gudang/{id}', [WarehouseAssignmentController::class, 'update'])
+            ->name('assignments.update');
+    });
+});
+
+========== app\Http\Controllers\AuthController.php ==========
+<?php
+
+namespace App\Http\Controllers;
+
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+
+class AuthController extends Controller
+{
+    public function showLogin()
+    {
+        return view('auth.login');
+    }
+
+    public function login(Request $request)
+    {
+        $credentials = $request->validate([
+            'email' => ['required', 'email'],
+            'password' => ['required'],
+        ]);
+
+        if (!Auth::attempt($credentials)) {
+            return back()
+                ->withErrors(['email' => 'Email atau password salah.'])
+                ->onlyInput('email');
+        }
+
+        $request->session()->regenerate();
+
+        $role = Auth::user()->role;
+
+        if ($role === 'admin') {
+            return redirect('/dashboard');
+        }
+
+        if ($role === 'supervisor') {
+            return redirect('/supervisor/dashboard');
+        }
+
+        if ($role === 'petugas') {
+            return redirect('/petugas/dashboard');
+        }
+
+        Auth::logout();
+        $request->session()->invalidate();
+        $request->session()->regenerateToken();
+
+        return redirect('/login')
+            ->withErrors(['email' => 'Role akun tidak dikenali.']);
+    }
+
+    public function logout(Request $request)
+    {
+        Auth::logout();
+        $request->session()->invalidate();
+        $request->session()->regenerateToken();
+
+        return redirect('/login');
+    }
+}
+
+========== app\Http\Controllers\DashboardController.php ==========
+<?php
+
+namespace App\Http\Controllers;
+
+use Illuminate\Support\Facades\DB;
+
+class DashboardController extends Controller
+{
+    public function index()
+    {
+        $totalGudang = DB::table('warehouses')->count();
+        $totalProduk = DB::table('products')->count();
+        $totalSupplier = DB::table('suppliers')->count();
+
+        $totalStok = DB::table('inventory_lots')->sum('remaining_qty');
+
+        $totalPurchaseOrder = DB::table('purchase_orders')->count();
+
+        $poPending = DB::table('purchase_orders')
+            ->where('status', 'pending')->count();
+
+        $totalPenerimaan = DB::table('goods_receipts')->count();
+
+        $totalTransfer = DB::table('stock_transfers')->count();
+
+        $stokMenipis = DB::table('products as p')
+            ->leftJoin('inventory_lots as l', function ($join) {
+                $join->on('p.product_id', '=', 'l.product_id')
+                    ->where('l.status', '=', 'active');
+            })
+            ->select(
+                'p.product_id',
+                'p.product_code',
+                'p.product_name',
+                'p.minimum_stock',
+                DB::raw('COALESCE(SUM(l.remaining_qty), 0) as total_stok')
+            )
+            ->groupBy(
+                'p.product_id',
+                'p.product_code',
+                'p.product_name',
+                'p.minimum_stock'
+            )
+            ->havingRaw('total_stok <= p.minimum_stock')
+            ->get();
+
+        $gudang = DB::table('warehouses')
+            ->orderBy('warehouse_name')
+            ->get();
+
+        $produkTerbaru = DB::table('products')
+            ->orderByDesc('product_id')
+            ->limit(5)
+            ->get();
+
+        return view('dashboard', compact(
+            'totalGudang',
+            'totalProduk',
+            'totalSupplier',
+            'totalStok',
+            'totalPurchaseOrder',
+            'poPending',
+            'totalPenerimaan',
+            'totalTransfer',
+            'stokMenipis',
+            'gudang',
+            'produkTerbaru'
+        ));
+    }
+}
+
+========== app\Http\Controllers\PurchaseOrderController.php ==========
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Support\WarehouseAccess;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+class PurchaseOrderController extends Controller
+{
+    use WarehouseAccess;
+
+    public function index()
+    {
+        $warehouseId = $this->assignedWarehouseId();
+
+        $orders = DB::table('purchase_orders as po')
+            ->join('suppliers as s', 'po.supplier_id', '=', 's.supplier_id')
+            ->join('warehouses as w', 'po.warehouse_id', '=', 'w.warehouse_id')
+            ->when($warehouseId !== null, fn ($q) =>
+                $q->where('po.warehouse_id', $warehouseId)
+            )
+            ->select(
+                'po.*',
+                's.supplier_name',
+                'w.warehouse_name'
+            )
+            ->orderByDesc('po.po_id')
+            ->paginate(20);
+
+        return view('purchase-orders.index', compact('orders'));
+    }
+
+    public function create()
+    {
+        abort_unless($this->isAdmin(), 403);
+
+        $suppliers = DB::table('suppliers')
+            ->where('status', 'active')
+            ->orderBy('supplier_name')->get();
+
+        $warehouses = DB::table('warehouses')
+            ->where('status', 'active')
+            ->orderBy('warehouse_name')->get();
+
+        $products = DB::table('products')
+            ->where('status', 'active')
+            ->orderBy('product_name')->get();
+
+        return view('purchase-orders.create', compact(
+            'suppliers', 'warehouses', 'products'
+        ));
+    }
+
+    public function store(Request $request)
+    {
+        abort_unless($this->isAdmin(), 403);
+
+        $data = $request->validate([
+            'supplier_id' => 'required|exists:suppliers,supplier_id',
+            'warehouse_id' => 'required|exists:warehouses,warehouse_id',
+            'order_date' => 'required|date',
+            'expected_date' => 'nullable|date|after_or_equal:order_date',
+            'notes' => 'nullable|max:1000',
+            'items' => 'required|array|min:1',
+            'items.*.product_id' => 'required|distinct|exists:products,product_id',
+            'items.*.ordered_qty' => 'required|integer|min:1',
+            'items.*.unit_cost' => 'required|numeric|min:0',
+        ]);
+
+        DB::transaction(function () use ($data) {
+            $poId = DB::table('purchase_orders')->insertGetId([
+                'po_number' => 'PO-' . now()->format('YmdHis') . '-' . Str::upper(Str::random(3)),
+                'supplier_id' => $data['supplier_id'],
+                'warehouse_id' => $data['warehouse_id'],
+                'order_date' => $data['order_date'],
+                'expected_date' => $data['expected_date'] ?? null,
+                'status' => 'pending',
+                'notes' => $data['notes'] ?? null,
+                'created_at' => now(),
+            ]);
+
+            foreach ($data['items'] as $item) {
+                DB::table('po_items')->insert([
+                    'po_id' => $poId,
+                    'product_id' => $item['product_id'],
+                    'ordered_qty' => $item['ordered_qty'],
+                    'received_qty' => 0,
+                    'unit_cost' => $item['unit_cost'],
+                    'created_at' => now(),
+                ]);
+            }
+        });
+
+        return redirect()->route('purchase-orders.index')
+            ->with('success', 'Purchase Order berhasil dibuat.');
+    }
+
+    public function show($id)
+    {
+        $warehouseId = $this->assignedWarehouseId();
+
+        $order = DB::table('purchase_orders as po')
+            ->join('suppliers as s', 'po.supplier_id', '=', 's.supplier_id')
+            ->join('warehouses as w', 'po.warehouse_id', '=', 'w.warehouse_id')
+            ->where('po.po_id', $id)
+            ->when($warehouseId !== null, fn ($q) =>
+                $q->where('po.warehouse_id', $warehouseId)
+            )
+            ->select(
+                'po.*',
+                's.supplier_name',
+                'w.warehouse_name'
+            )->first();
+
+        abort_if(!$order, 404);
+
+        $items = DB::table('po_items as i')
+            ->join('products as p', 'i.product_id', '=', 'p.product_id')
+            ->where('i.po_id', $id)
+            ->select(
+                'i.*',
+                'p.product_code',
+                'p.product_name',
+                'p.unit'
+            )->get();
+
+        return view('purchase-orders.show', compact('order', 'items'));
+    }
+}
+
+========== app\Http\Controllers\GoodsReceiptController.php ==========
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Support\WarehouseAccess;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+class GoodsReceiptController extends Controller
+{
+    use WarehouseAccess;
+
+    public function index()
+    {
+        $warehouseId = $this->assignedWarehouseId();
+
+        $receipts = DB::table('goods_receipts as gr')
+            ->join('purchase_orders as po', 'gr.po_id', '=', 'po.po_id')
+            ->join('suppliers as s', 'po.supplier_id', '=', 's.supplier_id')
+            ->join('warehouses as w', 'po.warehouse_id', '=', 'w.warehouse_id')
+            ->when($warehouseId !== null, fn ($q) =>
+                $q->where('po.warehouse_id', $warehouseId)
+            )
+            ->select(
+                'gr.*',
+                'po.po_number',
+                's.supplier_name',
+                'w.warehouse_name'
+            )
+            ->orderByDesc('gr.receipt_id')
+            ->paginate(20);
+
+        return view('receipts.index', compact('receipts'));
+    }
+
+    public function create()
+    {
+        $warehouseId = $this->assignedWarehouseId();
+
+        $orders = DB::table('purchase_orders as po')
+            ->join('suppliers as s', 'po.supplier_id', '=', 's.supplier_id')
+            ->join('warehouses as w', 'po.warehouse_id', '=', 'w.warehouse_id')
+            ->whereIn('po.status', ['pending', 'partial'])
+            ->when($warehouseId !== null, fn ($q) =>
+                $q->where('po.warehouse_id', $warehouseId)
+            )
+            ->select('po.*', 's.supplier_name', 'w.warehouse_name')
+            ->orderByDesc('po.po_id')->get();
+
+        $bins = DB::table('bins as b')
+            ->join('racks as r', 'b.rack_id', '=', 'r.rack_id')
+            ->join('zones as z', 'r.zone_id', '=', 'z.zone_id')
+            ->join('warehouses as w', 'z.warehouse_id', '=', 'w.warehouse_id')
+            ->where('b.status', 'active')
+            ->when($warehouseId !== null, fn ($q) =>
+                $q->where('z.warehouse_id', $warehouseId)
+            )
+            ->select(
+                'b.bin_id',
+                'b.bin_code',
+                'b.bin_name',
+                'w.warehouse_id',
+                'w.warehouse_name'
+            )
+            ->orderBy('b.bin_code')->get();
+
+        return view('receipts.create', compact('orders', 'bins'));
+    }
+
+    public function store(Request $request)
+    {
+        $data = $request->validate([
+            'po_id' => 'required|exists:purchase_orders,po_id',
+            'bin_id' => 'required|exists:bins,bin_id',
+            'received_by' => 'required|max:100',
+            'receipt_date' => 'required|date',
+            'notes' => 'nullable|max:1000',
+            'items' => 'required|array|min:1',
+            'items.*.po_item_id' => 'required|distinct|exists:po_items,po_item_id',
+            'items.*.received_qty' => 'required|integer|min:0',
+            'items.*.expiry_date' => 'nullable|date',
+        ]);
+
+        $warehouseId = $this->assignedWarehouseId();
+
+        DB::transaction(function () use ($data, $warehouseId) {
+            $po = DB::table('purchase_orders')
+                ->where('po_id', $data['po_id'])
+                ->lockForUpdate()->first();
+
+            abort_if(!$po, 404);
+
+            $this->ensureWarehouseAccess((int) $po->warehouse_id);
+
+            $binWarehouse = DB::table('bins as b')
+                ->join('racks as r', 'b.rack_id', '=', 'r.rack_id')
+                ->join('zones as z', 'r.zone_id', '=', 'z.zone_id')
+                ->where('b.bin_id', $data['bin_id'])
+                ->value('z.warehouse_id');
+
+            abort_if(!$binWarehouse, 404);
+
+            if ((int) $binWarehouse !== (int) $po->warehouse_id) {
+                throw new \RuntimeException('Bin harus berada di gudang Purchase Order.');
+            }
+
+            $items = array_filter(
+                $data['items'],
+                fn ($item) => (int) $item['received_qty'] > 0
+            );
+
+            if (!$items) {
+                throw new \RuntimeException('Masukkan jumlah penerimaan minimal satu produk.');
+            }
+
+            $receiptId = DB::table('goods_receipts')->insertGetId([
+                'receipt_number' => 'GR-' . now()->format('YmdHis') . '-' . Str::upper(Str::random(3)),
+                'po_id' => $po->po_id,
+                'receipt_date' => $data['receipt_date'],
+                'received_by' => $data['received_by'],
+                'status' => 'received',
+                'notes' => $data['notes'] ?? null,
+                'created_at' => now(),
+            ]);
+
+            foreach ($items as $item) {
+                $poItem = DB::table('po_items')
+                    ->where('po_item_id', $item['po_item_id'])
+                    ->where('po_id', $po->po_id)
+                    ->lockForUpdate()->first();
+
+                if (!$poItem) {
+                    throw new \RuntimeException('Item tidak sesuai dengan Purchase Order.');
+                }
+
+                $qty = (int) $item['received_qty'];
+                $remaining = (int) $poItem->ordered_qty - (int) $poItem->received_qty;
+
+                if ($qty > $remaining) {
+                    throw new \RuntimeException('Jumlah penerimaan melebihi sisa pesanan.');
+                }
+
+                $receiptItemId = DB::table('receipt_items')->insertGetId([
+                    'receipt_id' => $receiptId,
+                    'po_item_id' => $poItem->po_item_id,
+                    'received_qty' => $qty,
+                    'unit_cost' => $poItem->unit_cost,
+                    'created_at' => now(),
+                ]);
+
+                DB::table('po_items')
+                    ->where('po_item_id', $poItem->po_item_id)
+                    ->update([
+                        'received_qty' => (int) $poItem->received_qty + $qty
+                    ]);
+
+                DB::table('inventory_lots')->insert([
+                    'receipt_item_id' => $receiptItemId,
+                    'product_id' => $poItem->product_id,
+                    'bin_id' => $data['bin_id'],
+                    'lot_number' => 'LOT-' . now()->format('YmdHis') . '-' . Str::upper(Str::random(5)),
+                    'received_qty' => $qty,
+                    'remaining_qty' => $qty,
+                    'unit_cost' => $poItem->unit_cost,
+                    'received_at' => $data['receipt_date'],
+                    'expiry_date' => $item['expiry_date'] ?? null,
+                    'status' => 'active',
+                    'created_at' => now(),
+                ]);
+            }
+
+            $incomplete = DB::table('po_items')
+                ->where('po_id', $po->po_id)
+                ->whereColumn('received_qty', '<', 'ordered_qty')
+                ->exists();
+
+            DB::table('purchase_orders')
+                ->where('po_id', $po->po_id)
+                ->update(['status' => $incomplete ? 'partial' : 'received']);
+        });
+
+        return redirect()->route('receipts.index')
+            ->with('success', 'Penerimaan berhasil diproses dan stok telah ditambahkan.');
+    }
+
+    public function show($id)
+    {
+        $warehouseId = $this->assignedWarehouseId();
+
+        $receipt = DB::table('goods_receipts as gr')
+            ->join('purchase_orders as po', 'gr.po_id', '=', 'po.po_id')
+            ->join('warehouses as w', 'po.warehouse_id', '=', 'w.warehouse_id')
+            ->join('suppliers as s', 'po.supplier_id', '=', 's.supplier_id')
+            ->where('gr.receipt_id', $id)
+            ->when($warehouseId !== null, fn ($q) =>
+                $q->where('po.warehouse_id', $warehouseId)
+            )
+            ->select('gr.*', 'po.po_number', 'w.warehouse_name', 's.supplier_name')
+            ->first();
+
+        abort_if(!$receipt, 404);
+
+        $items = DB::table('receipt_items as ri')
+            ->join('po_items as pi', 'ri.po_item_id', '=', 'pi.po_item_id')
+            ->join('products as p', 'pi.product_id', '=', 'p.product_id')
+            ->where('ri.receipt_id', $id)
+            ->select('ri.*', 'p.product_code', 'p.product_name')
+            ->get();
+
+        return view('receipts.show', compact('receipt', 'items'));
+    }
+}
+
+========== app\Http\Controllers\StockTransferController.php ==========
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Support\WarehouseAccess;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+class StockTransferController extends Controller
+{
+    use WarehouseAccess;
+
+    public function index()
+    {
+        $warehouseId = $this->assignedWarehouseId();
+
+        $transfers = DB::table('stock_transfers as t')
+            ->join('products as p', 't.product_id', '=', 'p.product_id')
+            ->join('bins as src', 't.source_bin_id', '=', 'src.bin_id')
+            ->join('racks as sr', 'src.rack_id', '=', 'sr.rack_id')
+            ->join('zones as sz', 'sr.zone_id', '=', 'sz.zone_id')
+            ->join('warehouses as sw', 'sz.warehouse_id', '=', 'sw.warehouse_id')
+            ->join('bins as dst', 't.destination_bin_id', '=', 'dst.bin_id')
+            ->join('racks as dr', 'dst.rack_id', '=', 'dr.rack_id')
+            ->join('zones as dz', 'dr.zone_id', '=', 'dz.zone_id')
+            ->join('warehouses as dw', 'dz.warehouse_id', '=', 'dw.warehouse_id')
+            ->when($warehouseId !== null, function ($q) use ($warehouseId) {
+                $q->where(function ($sub) use ($warehouseId) {
+                    $sub->where('sw.warehouse_id', $warehouseId)
+                        ->orWhere('dw.warehouse_id', $warehouseId);
+                });
+            })
+            ->select(
+                't.*',
+                'p.product_code',
+                'p.product_name',
+                'src.bin_code as source_code',
+                'dst.bin_code as destination_code',
+                'sw.warehouse_name as source_warehouse',
+                'dw.warehouse_name as destination_warehouse'
+            )
+            ->orderByDesc('t.transfer_id')
+            ->paginate(20);
+
+        return view('transfers.index', compact('transfers'));
+    }
+
+    public function create()
+    {
+        $warehouseId = $this->assignedWarehouseId();
+
+        $lots = DB::table('inventory_lots as l')
+            ->join('products as p', 'l.product_id', '=', 'p.product_id')
+            ->join('bins as b', 'l.bin_id', '=', 'b.bin_id')
+            ->join('racks as r', 'b.rack_id', '=', 'r.rack_id')
+            ->join('zones as z', 'r.zone_id', '=', 'z.zone_id')
+            ->join('warehouses as w', 'z.warehouse_id', '=', 'w.warehouse_id')
+            ->where('l.status', 'active')
+            ->where('l.remaining_qty', '>', 0)
+            ->when($warehouseId !== null, fn ($q) =>
+                $q->where('z.warehouse_id', $warehouseId)
+            )
+            ->select(
+                'l.*',
+                'p.product_code',
+                'p.product_name',
+                'p.unit',
+                'b.bin_code',
+                'w.warehouse_name'
+            )
+            ->orderBy('p.product_name')
+            ->get();
+
+        $bins = DB::table('bins as b')
+            ->join('racks as r', 'b.rack_id', '=', 'r.rack_id')
+            ->join('zones as z', 'r.zone_id', '=', 'z.zone_id')
+            ->join('warehouses as w', 'z.warehouse_id', '=', 'w.warehouse_id')
+            ->where('b.status', 'active')
+            ->when($warehouseId !== null, fn ($q) =>
+                $q->where('z.warehouse_id', $warehouseId)
+            )
+            ->select(
+                'b.bin_id',
+                'b.bin_code',
+                'b.bin_name',
+                'w.warehouse_name'
+            )
+            ->orderBy('b.bin_code')
+            ->get();
+
+        return view('transfers.create', compact('lots', 'bins'));
+    }
+
+    public function store(Request $request)
+    {
+        $data = $request->validate([
+            'lot_id' => 'required|exists:inventory_lots,lot_id',
+            'destination_bin_id' => 'required|exists:bins,bin_id',
+            'transfer_qty' => 'required|integer|min:1',
+            'transfer_date' => 'required|date',
+            'transferred_by' => 'required|max:100',
+            'notes' => 'nullable|max:1000',
+        ]);
+
+        DB::transaction(function () use ($data) {
+            $lot = DB::table('inventory_lots')
+                ->where('lot_id', $data['lot_id'])
+                ->lockForUpdate()
+                ->first();
+
+            abort_if(!$lot, 404);
+            $this->ensureLotAccess((int) $lot->lot_id);
+
+            if ($lot->status !== 'active' ||
+                (int) $lot->remaining_qty < (int) $data['transfer_qty']) {
+                throw new \RuntimeException('Stok lot sumber tidak mencukupi.');
+            }
+
+            $this->ensureBinAccess((int) $data['destination_bin_id']);
+
+            if ((int) $lot->bin_id === (int) $data['destination_bin_id']) {
+                throw new \RuntimeException('Bin tujuan harus berbeda dari bin sumber.');
+            }
+
+            $destination = DB::table('bins')
+                ->where('bin_id', $data['destination_bin_id'])
+                ->where('status', 'active')
+                ->first();
+
+            if (!$destination) {
+                throw new \RuntimeException('Bin tujuan tidak aktif atau tidak ditemukan.');
+            }
+
+            $qty = (int) $data['transfer_qty'];
+
+            DB::table('inventory_lots')
+                ->where('lot_id', $lot->lot_id)
+                ->decrement('remaining_qty', $qty);
+
+            if ((int) $lot->remaining_qty - $qty === 0) {
+                DB::table('inventory_lots')
+                    ->where('lot_id', $lot->lot_id)
+                    ->update(['status' => 'depleted']);
+            }
+
+            $number = 'TRF-' . now()->format('YmdHis') . '-' . Str::upper(Str::random(4));
+
+            $destinationLotId = DB::table('inventory_lots')->insertGetId([
+                'receipt_item_id' => $lot->receipt_item_id,
+                'product_id' => $lot->product_id,
+                'bin_id' => $destination->bin_id,
+                'lot_number' => 'TRF-' . now()->format('YmdHis') . '-' . Str::upper(Str::random(5)),
+                'received_qty' => $qty,
+                'remaining_qty' => $qty,
+                'unit_cost' => $lot->unit_cost,
+                'received_at' => $data['transfer_date'],
+                'expiry_date' => $lot->expiry_date,
+                'status' => 'active',
+                'created_at' => now(),
+            ]);
+
+            DB::table('stock_transfers')->insert([
+                'transfer_number' => $number,
+                'product_id' => $lot->product_id,
+                'lot_id' => $lot->lot_id,
+                'source_bin_id' => $lot->bin_id,
+                'destination_bin_id' => $destination->bin_id,
+                'transfer_qty' => $qty,
+                'transfer_date' => $data['transfer_date'],
+                'status' => 'completed',
+                'transferred_by' => $data['transferred_by'],
+                'notes' => $data['notes'] ?? null,
+                'created_at' => now(),
+            ]);
+
+            DB::table('stock_movements')->insert([
+                [
+                    'product_id' => $lot->product_id,
+                    'lot_id' => $lot->lot_id,
+                    'bin_id' => $lot->bin_id,
+                    'movement_type' => 'TRANSFER_OUT',
+                    'reference_number' => $number,
+                    'quantity' => $qty,
+                    'movement_date' => $data['transfer_date'],
+                    'notes' => 'Transfer keluar',
+                    'created_by' => $data['transferred_by'],
+                ],
+                [
+                    'product_id' => $lot->product_id,
+                    'lot_id' => $destinationLotId,
+                    'bin_id' => $destination->bin_id,
+                    'movement_type' => 'TRANSFER_IN',
+                    'reference_number' => $number,
+                    'quantity' => $qty,
+                    'movement_date' => $data['transfer_date'],
+                    'notes' => 'Transfer masuk',
+                    'created_by' => $data['transferred_by'],
+                ],
+            ]);
+        });
+
+        return redirect()->route('transfers.index')
+            ->with('success', 'Transfer stok berhasil diproses.');
+    }
+
+    public function show($id)
+    {
+        $warehouseId = $this->assignedWarehouseId();
+
+        $transfer = DB::table('stock_transfers as t')
+            ->join('products as p', 't.product_id', '=', 'p.product_id')
+            ->join('bins as src', 't.source_bin_id', '=', 'src.bin_id')
+            ->join('racks as sr', 'src.rack_id', '=', 'sr.rack_id')
+            ->join('zones as sz', 'sr.zone_id', '=', 'sz.zone_id')
+            ->join('warehouses as sw', 'sz.warehouse_id', '=', 'sw.warehouse_id')
+            ->join('bins as dst', 't.destination_bin_id', '=', 'dst.bin_id')
+            ->join('racks as dr', 'dst.rack_id', '=', 'dr.rack_id')
+            ->join('zones as dz', 'dr.zone_id', '=', 'dz.zone_id')
+            ->join('warehouses as dw', 'dz.warehouse_id', '=', 'dw.warehouse_id')
+            ->where('t.transfer_id', $id)
+            ->when($warehouseId !== null, function ($q) use ($warehouseId) {
+                $q->where(function ($sub) use ($warehouseId) {
+                    $sub->where('sw.warehouse_id', $warehouseId)
+                        ->orWhere('dw.warehouse_id', $warehouseId);
+                });
+            })
+            ->select(
+                't.*',
+                'p.product_code',
+                'p.product_name',
+                'src.bin_code as source_code',
+                'dst.bin_code as destination_code',
+                'sw.warehouse_name as source_warehouse',
+                'dw.warehouse_name as destination_warehouse'
+            )->first();
+
+        abort_if(!$transfer, 404);
+
+        return view('transfers.show', compact('transfer'));
+    }
+}
+
+========== app\Http\Controllers\StocktakeController.php ==========
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Support\WarehouseAccess;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+class StocktakeController extends Controller
+{
+    use WarehouseAccess;
+
+    public function index()
+    {
+        $warehouseId = $this->assignedWarehouseId();
+
+        $stocktakes = DB::table('stocktakes as s')
+            ->join('warehouses as w', 's.warehouse_id', '=', 'w.warehouse_id')
+            ->leftJoin('stocktake_items as i', 's.stocktake_id', '=', 'i.stocktake_id')
+            ->when($warehouseId !== null, fn ($q) =>
+                $q->where('s.warehouse_id', $warehouseId)
+            )
+            ->select('s.*', 'w.warehouse_name')
+            ->selectRaw('COUNT(i.stocktake_item_id) as jumlah_item')
+            ->selectRaw('COALESCE(SUM(ABS(i.difference_qty)),0) as total_selisih')
+            ->groupBy(
+                's.stocktake_id',
+                'w.warehouse_name'
+            )
+            ->orderByDesc('s.stocktake_id')
+            ->get();
+
+        return view('stocktakes.index', compact('stocktakes'));
+    }
+
+    public function create()
+    {
+        $warehouseId = $this->assignedWarehouseId();
+
+        $warehouses = DB::table('warehouses')
+            ->where('status', 'active')
+            ->when($warehouseId !== null, fn ($q) =>
+                $q->where('warehouse_id', $warehouseId)
+            )
+            ->orderBy('warehouse_name')
+            ->get();
+
+        return view('stocktakes.create', compact('warehouses'));
+    }
+
+    public function data(Request $request)
+    {
+        $warehouseId = $this->assignedWarehouseId();
+
+        $selectedWarehouse = $request->input('warehouse_id');
+
+        if ($warehouseId !== null) {
+            $selectedWarehouse = $warehouseId;
+        }
+
+        abort_if(!$selectedWarehouse, 422, 'Gudang belum dipilih.');
+
+        $this->ensureWarehouseAccess((int) $selectedWarehouse);
+
+        $bins = DB::table('bins as b')
+            ->join('racks as r', 'b.rack_id', '=', 'r.rack_id')
+            ->join('zones as z', 'r.zone_id', '=', 'z.zone_id')
+            ->where('z.warehouse_id', $selectedWarehouse)
+            ->where('b.status', 'active')
+            ->select('b.bin_id', 'b.bin_code', 'b.bin_name')
+            ->orderBy('b.bin_code')
+            ->get();
+
+        $products = DB::table('products')
+            ->where('status', 'active')
+            ->orderBy('product_name')
+            ->get();
+
+        return response()->json([
+            'bins' => $bins,
+            'products' => $products,
+        ]);
+    }
+
+    public function store(Request $request)
+    {
+        $data = $request->validate([
+            'warehouse_id' => 'required|exists:warehouses,warehouse_id',
+            'stocktake_date' => 'required|date',
+            'conducted_by' => 'required|max:100',
+            'notes' => 'nullable|max:1000',
+            'items' => 'required|array|min:1',
+            'items.*.product_id' => 'required|exists:products,product_id',
+            'items.*.bin_id' => 'required|exists:bins,bin_id',
+            'items.*.physical_qty' => 'required|integer|min:0',
+        ]);
+
+        $this->ensureWarehouseAccess((int) $data['warehouse_id']);
+
+        DB::transaction(function () use ($data) {
+            $stocktakeId = DB::table('stocktakes')->insertGetId([
+                'stocktake_number' => 'SO-' . now()->format('YmdHis') . '-' . Str::upper(Str::random(4)),
+                'warehouse_id' => $data['warehouse_id'],
+                'stocktake_date' => $data['stocktake_date'],
+                'status' => 'draft',
+                'conducted_by' => $data['conducted_by'],
+                'notes' => $data['notes'] ?? null,
+                'created_at' => now(),
+            ]);
+
+            foreach ($data['items'] as $item) {
+                $this->ensureBinAccess((int) $item['bin_id']);
+
+                $belongs = DB::table('bins as b')
+                    ->join('racks as r', 'b.rack_id', '=', 'r.rack_id')
+                    ->join('zones as z', 'r.zone_id', '=', 'z.zone_id')
+                    ->where('b.bin_id', $item['bin_id'])
+                    ->where('z.warehouse_id', $data['warehouse_id'])
+                    ->exists();
+
+                if (!$belongs) {
+                    throw new \RuntimeException('Bin tidak termasuk gudang yang dipilih.');
+                }
+
+                $systemQty = DB::table('inventory_lots')
+                    ->where('product_id', $item['product_id'])
+                    ->where('bin_id', $item['bin_id'])
+                    ->where('status', 'active')
+                    ->sum('remaining_qty');
+
+                DB::table('stocktake_items')->insert([
+                    'stocktake_id' => $stocktakeId,
+                    'product_id' => $item['product_id'],
+                    'bin_id' => $item['bin_id'],
+                    'system_qty' => $systemQty,
+                    'physical_qty' => $item['physical_qty'],
+                    'notes' => null,
+                    'created_at' => now(),
+                ]);
+            }
+        });
+
+        return redirect()->route('stocktakes.index')
+            ->with('success', 'Hasil stock opname berhasil disimpan sebagai draft.');
+    }
+
+    public function show($id)
+    {
+        $warehouseId = $this->assignedWarehouseId();
+
+        $stocktake = DB::table('stocktakes as s')
+            ->join('warehouses as w', 's.warehouse_id', '=', 'w.warehouse_id')
+            ->where('s.stocktake_id', $id)
+            ->when($warehouseId !== null, fn ($q) =>
+                $q->where('s.warehouse_id', $warehouseId)
+            )
+            ->select('s.*', 'w.warehouse_name')
+            ->first();
+
+        abort_if(!$stocktake, 404);
+
+        $items = DB::table('stocktake_items as i')
+            ->join('products as p', 'i.product_id', '=', 'p.product_id')
+            ->join('bins as b', 'i.bin_id', '=', 'b.bin_id')
+            ->where('i.stocktake_id', $id)
+            ->select(
+                'i.*',
+                'p.product_code',
+                'p.product_name',
+                'p.unit',
+                'b.bin_code'
+            )
+            ->get();
+
+        return view('stocktakes.show', compact('stocktake', 'items'));
+    }
+}
+
+========== app\Http\Controllers\ReportController.php ==========
+<?php
+
+namespace App\Http\Controllers;
+
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use App\Support\WarehouseAccess;
+
+class ReportController extends Controller
+{
+    use WarehouseAccess;
+
+    public function index(Request $request)
+    {
+        $user = auth()->user();
+
+        $gudang = DB::table('warehouses')
+            ->orderBy('warehouse_name')
+            ->get();
+
+        $selectedWarehouse = $this->isAdmin()
+            ? $request->input('warehouse_id')
+            : $this->assignedWarehouseId();
+
+        if ($selectedWarehouse) {
+            $this->ensureWarehouseAccess((int) $selectedWarehouse);
+        }
+
+        $stokQuery = DB::table('inventory_lots as il')
+            ->join('products as p', 'il.product_id', '=', 'p.product_id')
+            ->join('bins as b', 'il.bin_id', '=', 'b.bin_id')
+            ->join('racks as r', 'b.rack_id', '=', 'r.rack_id')
+            ->join('zones as z', 'r.zone_id', '=', 'z.zone_id')
+            ->select(
+                'p.product_code',
+                'p.product_name',
+                DB::raw('SUM(il.remaining_qty) as total_stok'),
+                DB::raw('SUM(il.remaining_qty * il.unit_cost) as nilai_stok')
+            )
+            ->where('il.remaining_qty', '>', 0)
+            ->groupBy('p.product_id', 'p.product_code', 'p.product_name');
+
+        if ($selectedWarehouse) {
+            $stokQuery->where('z.warehouse_id', $selectedWarehouse);
+        }
+
+        $stok = $stokQuery->orderBy('p.product_name')->get();
+
+        $penerimaanQuery = DB::table('goods_receipts as gr')
+            ->join('purchase_orders as po', 'gr.po_id', '=', 'po.po_id')
+            ->select('gr.receipt_number', 'gr.receipt_date', 'gr.status');
+
+        if ($selectedWarehouse) {
+            $penerimaanQuery->where('po.warehouse_id', $selectedWarehouse);
+        }
+
+        $penerimaan = $penerimaanQuery
+            ->orderByDesc('gr.receipt_date')
+            ->get();
+
+        $transferQuery = DB::table('stock_transfers as st')
+            ->join('bins as b', 'st.source_bin_id', '=', 'b.bin_id')
+            ->join('racks as r', 'b.rack_id', '=', 'r.rack_id')
+            ->join('zones as z', 'r.zone_id', '=', 'z.zone_id')
+            ->select(
+                'st.transfer_number',
+                'st.transfer_date',
+                'st.transfer_qty',
+                'st.status'
+            );
+
+        if ($selectedWarehouse) {
+            $transferQuery->where(function ($query) use ($selectedWarehouse) {
+                $query->where('z.warehouse_id', $selectedWarehouse)
+                    ->orWhereIn('st.destination_bin_id', function ($subquery) use ($selectedWarehouse) {
+                        $subquery->select('b2.bin_id')
+                            ->from('bins as b2')
+                            ->join('racks as r2', 'b2.rack_id', '=', 'r2.rack_id')
+                            ->join('zones as z2', 'r2.zone_id', '=', 'z2.zone_id')
+                            ->where('z2.warehouse_id', $selectedWarehouse);
+                    });
+            });
+        }
+
+        $transfer = $transferQuery
+            ->orderByDesc('st.transfer_date')
+            ->get();
+
+        $stocktakeQuery = DB::table('stocktakes as s')
+            ->join('warehouses as w', 's.warehouse_id', '=', 'w.warehouse_id')
+            ->select(
+                's.stocktake_number',
+                's.stocktake_date',
+                's.status',
+                'w.warehouse_name'
+            );
+
+        if ($selectedWarehouse) {
+            $stocktakeQuery->where('s.warehouse_id', $selectedWarehouse);
+        }
+
+        $stocktakes = $stocktakeQuery
+            ->orderByDesc('s.stocktake_date')
+            ->get();
+
+        return view('reports.index', compact(
+            'gudang',
+            'stok',
+            'penerimaan',
+            'transfer',
+            'stocktakes',
+            'selectedWarehouse'
+        ));
+    }
+}
+
+========== app\Http\Controllers\UserController.php ==========
+<?php
+
+namespace App\Http\Controllers;
+
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Validation\Rule;
+
+class UserController extends Controller
+{
+    public function index()
+    {
+        $users = DB::table('users as u')
+            ->leftJoin('warehouses as w', 'u.warehouse_id', '=', 'w.warehouse_id')
+            ->select('u.id', 'u.name', 'u.email', 'u.role', 'u.warehouse_id',
+                'w.warehouse_name')
+            ->orderBy('u.id')
+            ->paginate(15);
+
+        return view('users.index', compact('users'));
+    }
+
+    public function create()
+    {
+        $warehouses = DB::table('warehouses')->orderBy('warehouse_name')->get();
+        return view('users.create', compact('warehouses'));
+    }
+
+    public function store(Request $request)
+    {
+        $data = $request->validate([
+            'name' => 'required|string|max:100',
+            'email' => 'required|email|max:150|unique:users,email',
+            'password' => 'required|string|min:8|confirmed',
+            'role' => 'required|in:admin,supervisor,petugas',
+            'warehouse_id' => 'nullable|exists:warehouses,warehouse_id',
+        ]);
+
+        if ($data['role'] !== 'admin' && empty($data['warehouse_id'])) {
+            return back()->withInput()->withErrors([
+                'warehouse_id' => 'Supervisor dan petugas wajib memiliki penugasan gudang.'
+            ]);
+        }
+
+        if ($data['role'] === 'admin') {
+            $data['warehouse_id'] = null;
+        }
+
+        $data['password'] = Hash::make($data['password']);
+        unset($data['password_confirmation']);
+
+        DB::table('users')->insert($data);
+
+        return redirect()->route('users.index')->with('success', 'Pengguna berhasil ditambahkan.');
+    }
+
+    public function edit($id)
+    {
+        $user = DB::table('users')->where('id', $id)->first();
+        abort_if(!$user, 404);
+
+        $warehouses = DB::table('warehouses')->orderBy('warehouse_name')->get();
+
+        return view('users.edit', compact('user', 'warehouses'));
+    }
+
+    public function update(Request $request, $id)
+    {
+        $user = DB::table('users')->where('id', $id)->first();
+        abort_if(!$user, 404);
+
+        $data = $request->validate([
+            'name' => 'required|string|max:100',
+            'email' => ['required', 'email', 'max:150', Rule::unique('users', 'email')->ignore($id)],
+            'password' => 'nullable|string|min:8|confirmed',
+            'role' => 'required|in:admin,supervisor,petugas',
+            'warehouse_id' => 'nullable|exists:warehouses,warehouse_id',
+        ]);
+
+        if ($data['role'] !== 'admin' && empty($data['warehouse_id'])) {
+            return back()->withInput()->withErrors([
+                'warehouse_id' => 'Supervisor dan petugas wajib memiliki penugasan gudang.'
+            ]);
+        }
+
+        if ($data['role'] === 'admin') {
+            $data['warehouse_id'] = null;
+        }
+
+        if (!empty($data['password'])) {
+            $data['password'] = Hash::make($data['password']);
+        } else {
+            unset($data['password']);
+        }
+
+        unset($data['password_confirmation']);
+
+        DB::table('users')->where('id', $id)->update($data);
+
+        return redirect()->route('users.index')->with('success', 'Pengguna berhasil diperbarui.');
+    }
+
+    public function destroy($id)
+    {
+        abort_if((int)$id === (int)auth()->id(), 403, 'Akun sendiri tidak dapat dihapus.');
+
+        DB::table('users')->where('id', $id)->delete();
+
+        return redirect()->route('users.index')->with('success', 'Pengguna berhasil dihapus.');
+    }
+}
+
+========== app\Http\Controllers\WarehouseAssignmentController.php ==========
+<?php
+
+namespace App\Http\Controllers;
+
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+
+class WarehouseAssignmentController extends Controller
+{
+    public function index()
+    {
+        $users = DB::table('users')
+            ->leftJoin('warehouses', 'users.warehouse_id', '=', 'warehouses.warehouse_id')
+            ->select(
+                'users.id',
+                'users.name',
+                'users.email',
+                'users.role',
+                'users.warehouse_id',
+                'warehouses.warehouse_name'
+            )
+            ->orderBy('users.name')
+            ->get();
+
+        $warehouses = DB::table('warehouses')
+            ->orderBy('warehouse_name')
+            ->get();
+
+        return view('assignments.index', compact('users', 'warehouses'));
+    }
+
+    public function update(Request $request, $id)
+    {
+        $user = DB::table('users')->where('id', $id)->first();
+
+        abort_if(!$user, 404, 'Pengguna tidak ditemukan.');
+        abort_if($user->role === 'admin', 403, 'Admin tidak memerlukan penugasan gudang.');
+
+        $request->validate([
+            'warehouse_id' => 'required|integer|exists:warehouses,warehouse_id',
+        ]);
+
+        DB::table('users')
+            ->where('id', $id)
+            ->update([
+                'warehouse_id' => $request->warehouse_id,
+                'updated_at' => now(),
+            ]);
+
+        return redirect()
+            ->route('assignments.index')
+            ->with('success', 'Penugasan gudang berhasil diperbarui.');
+    }
+}
+
+========== app\Http\Controllers\InventoryController.php ==========
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Support\WarehouseAccess;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+
+class InventoryController extends Controller
+{
+    use WarehouseAccess;
+
+    public function index(Request $request)
+    {
+        $warehouseId = $this->assignedWarehouseId();
+
+        $query = DB::table('inventory_lots as l')
+            ->join('products as p', 'p.product_id', '=', 'l.product_id')
+            ->join('bins as b', 'b.bin_id', '=', 'l.bin_id')
+            ->join('racks as r', 'r.rack_id', '=', 'b.rack_id')
+            ->join('zones as z', 'z.zone_id', '=', 'r.zone_id')
+            ->join('warehouses as w', 'w.warehouse_id', '=', 'z.warehouse_id')
+            ->where('l.status', 'active')
+            ->when($warehouseId !== null, fn ($q) =>
+                $q->where('w.warehouse_id', $warehouseId)
+            );
+
+        if ($request->filled('warehouse_id') && $warehouseId === null) {
+            $query->where('w.warehouse_id', $request->warehouse_id);
+        }
+
+        if ($request->filled('product_id')) {
+            $query->where('p.product_id', $request->product_id);
+        }
+
+        if ($request->filled('search')) {
+            $search = $request->search;
+            $query->where(function ($q) use ($search) {
+                $q->where('p.product_name', 'like', "%$search%")
+                    ->orWhere('p.product_code', 'like', "%$search%")
+                    ->orWhere('l.lot_number', 'like', "%$search%");
+            });
+        }
+
+        $lots = $query->select(
+            'l.lot_id',
+            'l.lot_number',
+            'l.received_qty',
+            'l.remaining_qty',
+            'l.unit_cost',
+            'l.received_at',
+            'l.expiry_date',
+            'l.status',
+            'p.product_code',
+            'p.product_name',
+            'p.unit',
+            'w.warehouse_name',
+            'b.bin_code',
+            'r.rack_code',
+            'z.zone_name'
+        )->orderBy('w.warehouse_name')
+            ->orderBy('p.product_name')
+            ->paginate(20)
+            ->withQueryString();
+
+        $warehouses = DB::table('warehouses')
+            ->when($warehouseId !== null, fn ($q) =>
+                $q->where('warehouse_id', $warehouseId)
+            )
+            ->orderBy('warehouse_name')->get();
+
+        $products = DB::table('products')
+            ->whereIn('product_id', function ($q) use ($warehouseId) {
+                $q->select('l.product_id')
+                    ->from('inventory_lots as l')
+                    ->join('bins as b', 'l.bin_id', '=', 'b.bin_id')
+                    ->join('racks as r', 'b.rack_id', '=', 'r.rack_id')
+                    ->join('zones as z', 'r.zone_id', '=', 'z.zone_id')
+                    ->when($warehouseId !== null, fn ($sub) =>
+                        $sub->where('z.warehouse_id', $warehouseId)
+                    );
+            })
+            ->orderBy('product_name')->get();
+
+        $summary = DB::table('inventory_lots as l')
+            ->join('bins as b', 'l.bin_id', '=', 'b.bin_id')
+            ->join('racks as r', 'b.rack_id', '=', 'r.rack_id')
+            ->join('zones as z', 'r.zone_id', '=', 'z.zone_id')
+            ->where('l.status', 'active')
+            ->when($warehouseId !== null, fn ($q) =>
+                $q->where('z.warehouse_id', $warehouseId)
+            )
+            ->when($request->filled('warehouse_id') && $warehouseId === null, fn ($q) =>
+                $q->where('z.warehouse_id', $request->warehouse_id)
+            )
+            ->selectRaw('COALESCE(SUM(l.remaining_qty),0) as total_stock')
+            ->selectRaw('COALESCE(SUM(l.remaining_qty * l.unit_cost),0) as total_value')
+            ->first();
+
+        return view('inventory.index', compact(
+            'lots', 'warehouses', 'products', 'summary'
+        ));
+    }
+}
+
+========== app\Support\WarehouseAccess.php ==========
+<?php
+
+namespace App\Support;
+
+use Illuminate\Support\Facades\DB;
+
+trait WarehouseAccess
+{
+    protected function isAdmin(): bool
+    {
+        return auth()->user()?->role === 'admin';
+    }
+
+    protected function assignedWarehouseId(): ?int
+    {
+        if ($this->isAdmin()) {
+            return null;
+        }
+
+        $id = auth()->user()?->warehouse_id;
+
+        abort_if(!$id, 403, 'Akun belum ditugaskan ke gudang.');
+
+        return (int) $id;
+    }
+
+    protected function ensureWarehouseAccess(int $warehouseId): void
+    {
+        $assigned = $this->assignedWarehouseId();
+
+        abort_if(
+            $assigned !== null && $assigned !== $warehouseId,
+            403,
+            'Tidak memiliki akses ke gudang tersebut.'
+        );
+    }
+
+    protected function ensureBinAccess(int $binId): void
+    {
+        $warehouseId = DB::table('bins')
+            ->join('racks', 'bins.rack_id', '=', 'racks.rack_id')
+            ->join('zones', 'racks.zone_id', '=', 'zones.zone_id')
+            ->where('bins.bin_id', $binId)
+            ->value('zones.warehouse_id');
+
+        abort_if(!$warehouseId, 404, 'Bin tidak ditemukan.');
+
+        $this->ensureWarehouseAccess((int) $warehouseId);
+    }
+
+    protected function ensureLotAccess(int $lotId): void
+    {
+        $binId = DB::table('inventory_lots')
+            ->where('lot_id', $lotId)
+            ->value('bin_id');
+
+        abort_if(!$binId, 404, 'Lot tidak ditemukan.');
+
+        $this->ensureBinAccess((int) $binId);
+    }
+}
